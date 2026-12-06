@@ -38,13 +38,12 @@ jobs:
       - name: Build y tests
         run: mvn -B clean package
 
-      - name: Armar zip de despliegue
+      # Plataforma Java SE (Corretto 21): se despliega el jar directamente.
+      # El puerto lo define la propiedad de entorno PORT=8081 en Beanstalk.
+      - name: Preparar jar de despliegue
         run: |
-          cp target/ms-saludo-*.jar deploy/app.jar
-          cd deploy
-          zip -r ../ms-saludo.zip Dockerfile app.jar
-          cd ..
-          unzip -l ms-saludo.zip
+          cp target/ms-saludo-*.jar ms-saludo.jar
+          ls -lh ms-saludo.jar
 
       - name: Credenciales AWS
         uses: aws-actions/configure-aws-credentials@v4
@@ -55,9 +54,9 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Subir zip a S3
+      - name: Subir jar a S3
         run: |
-          aws s3 cp ms-saludo.zip "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.zip"
+          aws s3 cp ms-saludo.jar "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.jar"
 
       - name: Crear versión en Beanstalk
         run: |
@@ -65,7 +64,7 @@ jobs:
             --application-name "${{ vars.EB_APP_NAME }}" \
             --version-label "${VERSION_LABEL}" \
             --description "commit ${GITHUB_SHA}" \
-            --source-bundle S3Bucket="${{ vars.EB_S3_BUCKET }}",S3Key="ms-saludo/${VERSION_LABEL}.zip" \
+            --source-bundle S3Bucket="${{ vars.EB_S3_BUCKET }}",S3Key="ms-saludo/${VERSION_LABEL}.jar" \
             --process
 
       - name: Desplegar en el entorno
