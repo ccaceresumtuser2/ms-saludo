@@ -1,0 +1,90 @@
+name: Build y deploy a Elastic Beanstalk
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+# Variables del repositorio (Settings > Secrets and variables > Actions > Variables)
+#   AWS_REGION     ej. us-east-1
+#   EB_APP_NAME    nombre de la aplicación en Beanstalk
+#   EB_ENV_NAME    nombre del entorno en Beanstalk
+#   EB_S3_BUCKET   bucket donde se sube el zip (ej. elasticbeanstalk-us-east-1-123456789012)
+# Secrets del repositorio:
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+#   AWS_SESSION_TOKEN  (solo si las claves son temporales, empiezan por ASIA)
+
+concurrency:
+  group: deploy-beanstalk
+  cancel-in-progress: false
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_LABEL: v${{ github.run_number }}-${{ github.sha }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build y tests
+        run: mvn -B clean package
+
+      # Plataforma Java SE (Corretto 21): se despliega el jar directamente.
+      # El puerto lo define la propiedad de entorno PORT=8081 en Beanstalk.
+      - name: Preparar jar de despliegue
+        run: |
+          cp target/ms-saludo-*.jar ms-saludo.jar
+          ls -lh ms-saludo.jar
+
+      - name: Credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # Solo para credenciales temporales (AWS Academy / Learner Lab, claves ASIA...)
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Subir jar a S3
+        run: |
+          aws s3 cp ms-saludo.jar "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.jar"
+
+      - name: Crear versión en Beanstalk
+        run: |
+          aws elasticbeanstalk create-application-version \
+            --application-name "${{ vars.EB_APP_NAME }}" \
+            --version-label "${VERSION_LABEL}" \
+            --description "commit ${GITHUB_SHA}" \
+            --source-bundle S3Bucket="${{ vars.EB_S3_BUCKET }}",S3Key="ms-saludo/${VERSION_LABEL}.jar" \
+            --process
+
+      - name: Desplegar en el entorno
+        run: |
+          aws elasticbeanstalk update-environment \
+            --environment-name "${{ vars.EB_ENV_NAME }}" \
+            --version-label "${VERSION_LABEL}"
+          aws elasticbeanstalk wait environment-updated \
+            --environment-names "${{ vars.EB_ENV_NAME }}"
+
+      - name: Verificar salud
+        run: |
+          read STATUS HEALTH VERSION <<< $(aws elasticbeanstalk describe-environments \
+            --environment-names "${{ vars.EB_ENV_NAME }}" \
+            --query "Environments[0].[Status,Health,VersionLabel]" --output text)
+          echo "Status=$STATUS Health=$HEALTH Version=$VERSION"
+          if [ "$VERSION" != "$VERSION_LABEL" ] || [ "$HEALTH" = "Red" ]; then
+            echo "::error::El despliegue falló. Revisa Events en la consola de Beanstalk."
+            aws elasticbeanstalk describe-events \
+              --environment-name "${{ vars.EB_ENV_NAME }}" --max-items 15 \
+              --query "Events[].[EventDate,Severity,Message]" --output table
+            exit 1
+          fi

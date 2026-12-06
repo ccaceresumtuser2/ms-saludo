@@ -1,28 +1,27 @@
-name: Build y deploy a Elastic Beanstalk
+name: Build y deploy a Elastic Beanstalk (Docker)
 
+# Manual por ahora, para no desplegar dos veces junto al workflow de Java SE.
+# Cambiar a "push: branches: [ main ]" cuando sea el despliegue principal.
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
-# Variables del repositorio (Settings > Secrets and variables > Actions > Variables)
-#   AWS_REGION     ej. us-east-1
-#   EB_APP_NAME    nombre de la aplicación en Beanstalk
-#   EB_ENV_NAME    nombre del entorno en Beanstalk
-#   EB_S3_BUCKET   bucket donde se sube el zip (ej. elasticbeanstalk-us-east-1-123456789012)
-# Secrets del repositorio:
-#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
-#   AWS_SESSION_TOKEN  (solo si las claves son temporales, empiezan por ASIA)
+# Variables del repositorio:
+#   AWS_REGION           ej. us-east-1
+#   EB_APP_NAME          aplicación de Beanstalk (puede ser la misma que la de Java SE)
+#   EB_DOCKER_ENV_NAME   entorno de Beanstalk con plataforma Docker
+#   EB_S3_BUCKET         bucket elasticbeanstalk-<region>-<cuenta>
+# Secrets:
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN (Learner Lab)
 
 concurrency:
-  group: deploy-beanstalk
+  group: deploy-beanstalk-docker
   cancel-in-progress: false
 
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
     env:
-      VERSION_LABEL: v${{ github.run_number }}-${{ github.sha }}
+      VERSION_LABEL: docker-v${{ github.run_number }}-${{ github.sha }}
 
     steps:
       - name: Checkout
@@ -38,53 +37,67 @@ jobs:
       - name: Build y tests
         run: mvn -B clean package
 
-      # Plataforma Java SE (Corretto 21): se despliega el jar directamente.
-      # El puerto lo define la propiedad de entorno PORT=8081 en Beanstalk.
-      - name: Preparar jar de despliegue
+      - name: Copiar jar a deploy/
+        run: cp target/ms-saludo-*.jar deploy/app.jar
+
+      # Prueba la imagen en el runner antes de mandarla a AWS
+      - name: Probar imagen Docker
         run: |
-          cp target/ms-saludo-*.jar ms-saludo.jar
-          ls -lh ms-saludo.jar
+          docker build -t ms-saludo:test deploy
+          docker run -d --name ms-saludo-test -p 8081:8081 ms-saludo:test
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8081/api/hello; then echo; echo "OK"; break; fi
+            sleep 2
+          done
+          curl -fs http://localhost:8081/api/hello > /dev/null || { docker logs ms-saludo-test; exit 1; }
+          docker rm -f ms-saludo-test
+
+      - name: Armar zip de despliegue
+        run: |
+          cd deploy
+          zip ../ms-saludo-docker.zip Dockerfile app.jar
+          cd ..
+          unzip -l ms-saludo-docker.zip
 
       - name: Credenciales AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          # Solo para credenciales temporales (AWS Academy / Learner Lab, claves ASIA...)
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Subir jar a S3
+      - name: Subir zip a S3
         run: |
-          aws s3 cp ms-saludo.jar "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.jar"
+          aws s3 cp ms-saludo-docker.zip "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.zip"
 
       - name: Crear versión en Beanstalk
         run: |
           aws elasticbeanstalk create-application-version \
             --application-name "${{ vars.EB_APP_NAME }}" \
             --version-label "${VERSION_LABEL}" \
-            --description "commit ${GITHUB_SHA}" \
-            --source-bundle S3Bucket="${{ vars.EB_S3_BUCKET }}",S3Key="ms-saludo/${VERSION_LABEL}.jar" \
+            --description "docker - commit ${GITHUB_SHA}" \
+            --source-bundle S3Bucket="${{ vars.EB_S3_BUCKET }}",S3Key="ms-saludo/${VERSION_LABEL}.zip" \
             --process
 
-      - name: Desplegar en el entorno
+      - name: Desplegar en el entorno Docker
         run: |
           aws elasticbeanstalk update-environment \
-            --environment-name "${{ vars.EB_ENV_NAME }}" \
+            --environment-name "${{ vars.EB_DOCKER_ENV_NAME }}" \
             --version-label "${VERSION_LABEL}"
           aws elasticbeanstalk wait environment-updated \
-            --environment-names "${{ vars.EB_ENV_NAME }}"
+            --environment-names "${{ vars.EB_DOCKER_ENV_NAME }}"
 
       - name: Verificar salud
         run: |
           read STATUS HEALTH VERSION <<< $(aws elasticbeanstalk describe-environments \
-            --environment-names "${{ vars.EB_ENV_NAME }}" \
+            --environment-names "${{ vars.EB_DOCKER_ENV_NAME }}" \
             --query "Environments[0].[Status,Health,VersionLabel]" --output text)
           echo "Status=$STATUS Health=$HEALTH Version=$VERSION"
           if [ "$VERSION" != "$VERSION_LABEL" ] || [ "$HEALTH" = "Red" ]; then
             echo "::error::El despliegue falló. Revisa Events en la consola de Beanstalk."
             aws elasticbeanstalk describe-events \
-              --environment-name "${{ vars.EB_ENV_NAME }}" --max-items 15 \
+              --environment-name "${{ vars.EB_DOCKER_ENV_NAME }}" --max-items 15 \
               --query "Events[].[EventDate,Severity,Message]" --output table
             exit 1
           fi
