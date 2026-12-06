@@ -1,8 +1,9 @@
 name: Build y deploy a Elastic Beanstalk (Docker)
 
-# Manual por ahora, para no desplegar dos veces junto al workflow de Java SE.
-# Cambiar a "push: branches: [ main ]" cuando sea el despliegue principal.
+# Se ejecuta en cada push a main, o a mano desde la pestaña Actions.
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 # Variables del repositorio:
