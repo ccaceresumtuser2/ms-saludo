@@ -12,6 +12,7 @@ on:
 #   EB_S3_BUCKET   bucket donde se sube el zip (ej. elasticbeanstalk-us-east-1-123456789012)
 # Secrets del repositorio:
 #   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+#   AWS_SESSION_TOKEN  (solo si las claves son temporales, empiezan por ASIA)
 
 concurrency:
   group: deploy-beanstalk
@@ -50,6 +51,8 @@ jobs:
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # Solo para credenciales temporales (AWS Academy / Learner Lab, claves ASIA...)
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Subir zip a S3
