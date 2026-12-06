@@ -1,6 +1,6 @@
 name: Build y deploy a Elastic Beanstalk (Docker)
 
-# Se ejecuta en cada push a main, o a mano desde la pestaña Actions.
+# Se ejecuta en cada push a main, o a mano desde la pestaÃ±a Actions.
 on:
   push:
     branches: [ main ]
@@ -8,7 +8,7 @@ on:
 
 # Variables del repositorio:
 #   AWS_REGION           ej. us-east-1
-#   EB_APP_NAME          aplicación de Beanstalk (puede ser la misma que la de Java SE)
+#   EB_APP_NAME          aplicaciÃ³n de Beanstalk (puede ser la misma que la de Java SE)
 #   EB_DOCKER_ENV_NAME   entorno de Beanstalk con plataforma Docker
 #   EB_S3_BUCKET         bucket elasticbeanstalk-<region>-<cuenta>
 # Secrets:
@@ -26,10 +26,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -61,7 +61,7 @@ jobs:
           unzip -l ms-saludo-docker.zip
 
       - name: Credenciales AWS
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v5
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -72,7 +72,7 @@ jobs:
         run: |
           aws s3 cp ms-saludo-docker.zip "s3://${{ vars.EB_S3_BUCKET }}/ms-saludo/${VERSION_LABEL}.zip"
 
-      - name: Crear versión en Beanstalk
+      - name: Crear versiÃ³n en Beanstalk
         run: |
           aws elasticbeanstalk create-application-version \
             --application-name "${{ vars.EB_APP_NAME }}" \
@@ -83,6 +83,10 @@ jobs:
 
       - name: Desplegar en el entorno Docker
         run: |
+          if [ -z "${{ vars.EB_DOCKER_ENV_NAME }}" ]; then
+            echo "::error::Falta la variable EB_DOCKER_ENV_NAME en GitHub (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
+          fi
           aws elasticbeanstalk update-environment \
             --environment-name "${{ vars.EB_DOCKER_ENV_NAME }}" \
             --version-label "${VERSION_LABEL}"
@@ -96,7 +100,7 @@ jobs:
             --query "Environments[0].[Status,Health,VersionLabel]" --output text)
           echo "Status=$STATUS Health=$HEALTH Version=$VERSION"
           if [ "$VERSION" != "$VERSION_LABEL" ] || [ "$HEALTH" = "Red" ]; then
-            echo "::error::El despliegue falló. Revisa Events en la consola de Beanstalk."
+            echo "::error::El despliegue fallÃ³. Revisa Events en la consola de Beanstalk."
             aws elasticbeanstalk describe-events \
               --environment-name "${{ vars.EB_DOCKER_ENV_NAME }}" --max-items 15 \
               --query "Events[].[EventDate,Severity,Message]" --output table
